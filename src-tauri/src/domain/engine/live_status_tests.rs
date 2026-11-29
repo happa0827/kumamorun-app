@@ -68,8 +68,9 @@ fn 遊びは次の境界の方が近ければ境界までを出す() {
     let s = status(&e, at(9, 11, 40, 0));
     assert_eq!(s.label, "遊び（昼休憩まで）");
     assert_eq!(s.remaining_sec, Some(20 * 60));
-    // 開始時刻と長さは遊びのまま。
-    assert_eq!(s.duration, Some(3600));
+    // サイトは「開始 + 長さ」で数えるので、長さは昼休憩の開始（12:00）で終わる。
+    assert_eq!(s.started_at, Some(ms(at(9, 11, 30, 0))));
+    assert_eq!(s.duration, Some(30 * 60));
 
     let mut e = engine(at(9, 21, 30, 0));
     e.start_timer(TimerKind::Play, Duration::minutes(60), at(9, 21, 30, 0))
@@ -77,6 +78,7 @@ fn 遊びは次の境界の方が近ければ境界までを出す() {
     let s = status(&e, at(9, 21, 40, 0));
     assert_eq!(s.label, "遊び（終了まで）");
     assert_eq!(s.remaining_sec, Some(20 * 60));
+    assert_eq!(s.duration, Some(30 * 60));
 }
 
 #[test]

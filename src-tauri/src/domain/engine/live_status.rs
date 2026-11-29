@@ -178,6 +178,8 @@ impl Engine {
                     && left < remaining
                 {
                     remaining = left;
+                    // サイトは「開始 + 長さ」から残りを数えるので、長さも境界で終わらせる。
+                    status.duration = Some(ceil_secs(now + left - timer.started_at()));
                     let until = match kind {
                         BoundaryKind::LunchStart => "昼休憩",
                         BoundaryKind::EndTime => "終了",
