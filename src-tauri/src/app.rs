@@ -384,7 +384,8 @@ impl AppState {
 }
 
 /// サーバーの内容のうち、この端末に無いものを取り込む。
-/// 記録は端末を正とし、足りない日だけ補う。スタート制限はサーバーの値を採る
+/// 記録は端末を正とし、足りない日だけ補う。ただし失敗の回数はサーバーを正とする
+/// （端末でまだ送れていない分は残す）。スタート制限はサーバーの値を採る
 /// （別の端末で変えた分。利用者の操作ではないので、閉じられるかどうかは変えない）。
 pub(crate) fn merge_remote(app: &AppHandle, state: &AppState, remote: &SyncResponse) {
     let stats = cloud_input::parse_stats(remote.daily.as_ref());
@@ -400,6 +401,21 @@ pub(crate) fn merge_remote(app: &AppHandle, state: &AppState, remote: &SyncRespo
         {
             saved.engine.set_restrictions(form.into(), now);
         }
+        (Vec::new(), ())
+    });
+}
+
+/// `PUT /days` で届けた失敗の回数を、サーバーと一致した値として覚える（`merge_remote` が
+/// 失敗の回数をサーバーの値にそろえるとき、まだ送れていない分を見分けるため）。
+pub(crate) fn failures_sent(app: &AppHandle, state: &AppState, days: &serde_json::Value) {
+    let mut sent = cloud_input::parse_history(days.get("history"));
+    if let Some(today) = cloud_input::parse_stats(days.get("daily")) {
+        sent.insert(today.date, today.record);
+    }
+    operate(app, state, |saved, _| {
+        saved
+            .engine
+            .failures_sent(sent.iter().map(|(date, record)| (*date, record.failures)));
         (Vec::new(), ())
     });
 }

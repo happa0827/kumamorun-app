@@ -1,6 +1,9 @@
 //! クラウドとの記録のすり合わせ。状態の持ち主はこの端末（Rust）で、
 //! クラウドの値は「この端末に無いものを補う」ためだけに取り込む。
 //! 初回（Electron 版からの移行）や、別の端末で付いた前日の記録がその対象。
+//!
+//! ただし失敗の回数だけはクラウドを正とする。この端末で増えてまだ送れていない分は消さないよう、
+//! 日付ごとに「サーバーと最後に一致した回数」を覚え、そこから端末で変わっていない日だけ上書きする。
 
 use std::collections::BTreeMap;
 
@@ -33,6 +36,8 @@ impl Engine {
     /// - `stats` が評価前の過去の日なら、その日が成功のとき進化を1つ保留にする
     ///   （Electron 版が最後に記録した日を、この端末が初めて評価する場合）。
     /// - 窓の外の古い日は、取り込まない（毎回評価し直さないため）。
+    /// - 失敗の回数は、今日と直近7日のどちらもクラウドの値を採る（`adopt_failures`）。
+    ///   評価済みの日の進化は、あとから失敗の回数が変わっても取り消さない。
     pub fn import_cloud(
         &mut self,
         stats: Option<CloudDay>,
@@ -60,6 +65,44 @@ impl Engine {
             if in_window(*date) {
                 self.history.entry(*date).or_insert(*record);
             }
+        }
+
+        if let Some(CloudDay { date, record }) = stats
+            && (date == today || in_window(date))
+        {
+            self.adopt_failures(date, record.failures);
+        }
+        for (date, record) in history {
+            if in_window(*date) {
+                self.adopt_failures(*date, record.failures);
+            }
+        }
+        self.cloud_failures.retain(|date, _| *date >= oldest);
+    }
+
+    /// サーバーに届けた記録の失敗の回数を、サーバーと一致した値として覚える。`PUT /days` の成功後に呼ぶ。
+    pub fn failures_sent(&mut self, sent: impl IntoIterator<Item = (NaiveDate, u32)>) {
+        for (date, failures) in sent {
+            self.cloud_failures.insert(date, failures);
+        }
+        let oldest = self.today - Duration::days(HISTORY_DAYS - 1);
+        self.cloud_failures.retain(|date, _| *date >= oldest);
+    }
+
+    /// その日の失敗の回数を、クラウドの値にそろえる。
+    /// 最後に一致した回数（覚えていなければ 0）から端末で変わっていれば、まだ送れていない分なので残す。
+    fn adopt_failures(&mut self, date: NaiveDate, cloud: u32) {
+        let acked = self.cloud_failures.get(&date).copied().unwrap_or(0);
+        let local = if date == self.today {
+            &mut self.record.failures
+        } else if let Some(record) = self.history.get_mut(&date) {
+            &mut record.failures
+        } else {
+            return;
+        };
+        if *local == cloud || *local == acked {
+            *local = cloud;
+            self.cloud_failures.insert(date, cloud);
         }
     }
 
@@ -163,16 +206,61 @@ mod tests {
     }
 
     #[test]
-    fn 今日の記録がこの端末にあれば_クラウドで上書きしない() {
+    fn 今日の記録がこの端末にあれば_遊びの回数はクラウドで上書きしない() {
         let now = at(10, 9);
         let mut e = Engine::new(now);
         e.play_finished(now);
         e.import_cloud(cloud(10, 9, 9), &BTreeMap::new(), now);
-        assert_eq!((e.plays(), e.failures()), (1, 0));
+        assert_eq!(e.plays(), 1);
     }
 
     #[test]
-    fn 履歴はこの端末に無い日だけ補う() {
+    fn 今日の失敗の回数はクラウドを正とする() {
+        let now = at(10, 9);
+        let mut e = Engine::new(now);
+        e.play_finished(now);
+        e.import_cloud(cloud(10, 9, 2), &BTreeMap::new(), now);
+        assert_eq!((e.plays(), e.failures()), (1, 2));
+        // サーバー側で減らされても、その値に従う。
+        e.import_cloud(cloud(10, 9, 0), &BTreeMap::new(), now);
+        assert_eq!(e.failures(), 0);
+    }
+
+    #[test]
+    fn まだ送れていない失敗は_クラウドの値で消さない() {
+        let now = at(10, 9);
+        let mut e = Engine::new(now);
+        e.import_cloud(cloud(10, 1, 0), &BTreeMap::new(), now);
+        // オフラインのあいだに失敗した。
+        e.record.failures += 1;
+        e.import_cloud(cloud(10, 1, 0), &BTreeMap::new(), now);
+        assert_eq!(e.failures(), 1);
+        // 送れたら、そのあとはまたクラウドに従う。
+        e.failures_sent([(date(10), 1)]);
+        e.import_cloud(cloud(10, 1, 0), &BTreeMap::new(), now);
+        assert_eq!(e.failures(), 0);
+    }
+
+    #[test]
+    fn 記録が無い日の失敗は_クラウドから取り込む() {
+        let now = at(10, 9);
+        let mut e = Engine::new(now);
+        e.import_cloud(cloud(10, 0, 3), &BTreeMap::new(), now);
+        assert_eq!(e.failures(), 3);
+    }
+
+    #[test]
+    fn 評価済みの前日は_あとから失敗が付いても進化を取り消さない() {
+        let now = at(10, 9);
+        let mut e = Engine::new(now);
+        e.import_cloud(cloud(9, 2, 0), &BTreeMap::new(), now);
+        e.import_cloud(cloud(9, 2, 1), &BTreeMap::new(), now);
+        assert_eq!(week_record(&e, now, 9), rec(2, 1));
+        assert_eq!(e.pending_evolutions(), 1);
+    }
+
+    #[test]
+    fn 履歴は_この端末に無い日を補い_失敗の回数はクラウドに従う() {
         let now = at(10, 9);
         let mut e = Engine::new(now);
         e.import_cloud(cloud(8, 1, 1), &BTreeMap::new(), now);
@@ -180,7 +268,7 @@ mod tests {
         history.insert(date(8), rec(7, 7));
         history.insert(date(7), rec(2, 0));
         e.import_cloud(None, &history, now);
-        assert_eq!(week_record(&e, now, 8), rec(1, 1));
+        assert_eq!(week_record(&e, now, 8), rec(1, 7));
         assert_eq!(week_record(&e, now, 7), rec(2, 0));
         // 履歴だけの補完では進化しない。
         assert_eq!(e.pending_evolutions(), 0);

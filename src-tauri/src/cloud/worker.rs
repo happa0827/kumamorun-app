@@ -10,7 +10,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
 
-use crate::app::{AppState, Evolutions, merge_remote, set_edition};
+use crate::app::{AppState, Evolutions, failures_sent, merge_remote, set_edition};
 use crate::characters::{CharacterCache, KEYS};
 use crate::edition::Edition;
 use crate::storage::Progress;
@@ -612,6 +612,7 @@ async fn sync_once(
     if did {
         refresh_profile(app, cloud, api).await?;
     }
+    let fetched = did;
     // 画像は他の同期と別に取り直す。取れなくても、記録や設定の送信は止めない
     // （ただしトークンの失効は、ほかと同じくデモ版に戻す）。
     // 画像が 403 なら、承認が取り消されている。ログインは残したまま、すぐにデモ版に戻して画像を消す。
@@ -645,12 +646,30 @@ async fn sync_once(
     if !cloud.is_current(*generation) {
         return Ok(false);
     }
-    let snapshot = state.snapshot();
-    let days = wire::days_body(&snapshot.view.status);
-    let key = days.to_string();
+    let mut snapshot = state.snapshot();
+    let mut days = wire::days_body(&snapshot.view.status);
+    let mut key = days.to_string();
     if cloud.days_changed(&key) {
-        api.put_days(&days).await?;
-        cloud.lock().last_days = key;
+        // 記録は日付ごとに丸ごと書くので、送る前にサーバーの失敗の回数を取り込む。
+        // そうしないと、サーバーで直した失敗の回数を、端末の古い値で上書きしてしまう。
+        if !fetched {
+            let remote = api.sync().await?;
+            let Some(accepted) = cloud.after_sync(app, state, &remote, false, *generation) else {
+                return Ok(false);
+            };
+            *generation = accepted;
+            if !cloud.is_current(*generation) {
+                return Ok(false);
+            }
+            snapshot = state.snapshot();
+            days = wire::days_body(&snapshot.view.status);
+            key = days.to_string();
+        }
+        if cloud.days_changed(&key) {
+            api.put_days(&days).await?;
+            failures_sent(app, state, &days);
+            cloud.lock().last_days = key;
+        }
         did = true;
     }
 

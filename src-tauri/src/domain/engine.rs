@@ -86,6 +86,9 @@ pub struct Engine {
     /// 今日咲いた花。古い保存ファイルには無いので、無ければ None。
     #[serde(default)]
     bloom: Option<cloud::Bloom>,
+    /// 日付ごとの、サーバーと最後に一致した失敗の回数（`cloud.rs`）。古い保存ファイルには無い。
+    #[serde(default)]
+    cloud_failures: BTreeMap<NaiveDate, u32>,
     /// デモ版ではスタート制限を効かせない。設定した内容は残す。
     /// 版は保存ファイルの `Saved::edition` が持つので、ここは保存しない。
     #[serde(skip)]
@@ -132,6 +135,7 @@ impl Engine {
             lunch_released: false,
             stop_confirm: StopConfirm::new(now.date()),
             bloom: None,
+            cloud_failures: BTreeMap::new(),
             restrictions_paused: false,
         }
     }
