@@ -1,6 +1,6 @@
 [package]
 name = "kumamorun-tauri"
-version = "3.0.0"
+version = "3.0.1"
 description = "Kumamorun"
 authors = ["happa0827"]
 edition = "2024"
